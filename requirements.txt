@@ -1,0 +1,4 @@
+aiogram
+crypto_pay_api
+flask
+requests
