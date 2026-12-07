@@ -1,4 +1,4 @@
 aiogram
-crypto_pay_api
+cryptopay-python-sdk
 flask
 requests
