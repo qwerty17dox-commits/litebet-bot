@@ -449,4 +449,28 @@ async def process_deposit(callback: types.CallbackQuery):
     try:
         invoice = cp.create_invoice(asset=asset, amount=amount, description="Пополнение", payload=f"{callback.from_user.id}:{amount}")
         await callback.message.edit_text(f"💳 Оплати: [Ссылка]({invoice['bot_invoice_url']})", parse_mode="Markdown", disable_web_page_preview=True)
-    except Exception as e: await callback.message.edit
+    except Exception as e: await callback.message.edit_text(f"❌ Ошибка: {e}")
+
+# ========== ВЕБХУКИ ==========
+@app.route("/telegram-webhook", methods=["POST"])
+def telegram_webhook():
+    update = types.Update.model_validate(request.get_json(force=True))
+    asyncio.run(dp.feed_update(bot, update))
+    return "ok"
+
+@app.route("/crypto/webhook", methods=["POST"])
+def crypto_webhook():
+    body = request.get_data()
+    if not verify_webhook_signature(body, request.headers.get("crypto-pay-api-signature", "")): return "invalid", 403
+    data = json.loads(body)
+    if data.get("update_type") == "invoice_paid":
+        inv = data["payload"]
+        try:
+            uid, amt = inv.get("payload", "").split(":")
+            add_balance(int(uid), float(amt))
+            asyncio.run(bot.send_message(int(uid), f"✅ Баланс пополнен на {amt} USDT"))
+        except: pass
+    return "ok"
+
+@app.route("/")
+def index(): return "Casino is running"
