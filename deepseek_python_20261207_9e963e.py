@@ -449,7 +449,4 @@ async def process_deposit(callback: types.CallbackQuery):
     try:
         invoice = cp.create_invoice(asset=asset, amount=amount, description="Пополнение", payload=f"{callback.from_user.id}:{amount}")
         await callback.message.edit_text(f"💳 Оплати: [Ссылка]({invoice['bot_invoice_url']})", parse_mode="Markdown", disable_web_page_preview=True)
-    except Exception as e: await callback.message.edit_text(f"❌ Ошибка: {e}")
-
-# ========== ВЕБХУКИ ==========
-@app.route
+    except Exception as e: await callback.message.edit
