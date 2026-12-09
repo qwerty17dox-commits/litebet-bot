@@ -2,3 +2,4 @@ aiogram
 cryptopay-python-sdk
 flask
 requests
+aiohttp-socks
