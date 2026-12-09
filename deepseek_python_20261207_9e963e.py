@@ -7,7 +7,7 @@ import time
 import requests
 import os
 import threading
-from flask import Flask
+from flask import Flask, request
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
@@ -25,6 +25,7 @@ MIN_BET = 0.1
 MAX_BET = 100.0
 MIN_WITHDRAW = 1.0
 CASHBACK_PERCENT = 0.02
+RAKEBACK_PERCENT = 0.05
 
 IMG_WELCOME = "https://avatars.mds.yandex.net/i?id=4c24a1daf4ca404b35fae8efddb7321d_l-5241709-images-thumbs&n=13"
 IMG_WIN = "https://avatars.mds.yandex.net/i?id=0be7f508239c09c23473c2acc418ee12_sr-8497113-images-thumbs&n=13"
@@ -38,6 +39,7 @@ app = Flask(__name__)
 balances = {}
 user_stats = {}
 admin_states = {}
+promocodes = {}
 user_states = {}
 banned_users = set()
 user_history = {}
@@ -76,7 +78,7 @@ def get_ludo_menu():
         [InlineKeyboardButton(text="📰 Новости", url=NEWS_CHANNEL)],
         [InlineKeyboardButton(text="📜 Правила", url="https://t.me/pravilalitebet"), InlineKeyboardButton(text="💸 Заработать", callback_data="menu_ref")],
         [InlineKeyboardButton(text="❓ Частые вопросы", callback_data="menu_faq"), InlineKeyboardButton(text="📜 История", callback_data="menu_history")],
-        [InlineKeyboardButton(text="📥 Пополнить", callback_data="dep_0.2_USDT")]
+        [InlineKeyboardButton(text="🔄 Рейкбек", callback_data="menu_rake"), InlineKeyboardButton(text="📥 Пополнить", callback_data="dep_0.2_USDT")]
     ])
 
 def get_main_kb(uid):
@@ -87,6 +89,7 @@ def get_main_kb(uid):
 def get_bet_kb():
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎰 Сделать ставку", callback_data="menu_play")]])
 
+# ========== ОБРАБОТЧИКИ ==========
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     uid = message.from_user.id
@@ -132,7 +135,8 @@ async def process_menu(callback: types.CallbackQuery):
     
     elif action == "menu_balance":
         uid = callback.from_user.id
-        text = f"💰 **Основной баланс:** `{get_balance(uid):.2f} $`"
+        rake = 0.0
+        text = f"💰 **Основной баланс:** `{get_balance(uid):.2f} $`\n\n🔄 **Рейкбек:** `{rake:.2f} $`"
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="📥 Пополнить", callback_data="dep_0.2_USDT"), InlineKeyboardButton(text="📤 Вывести", callback_data="withdraw")],
             [InlineKeyboardButton(text="◀️ Назад", callback_data="menu_back")]
@@ -335,6 +339,7 @@ async def admin_panel(message: types.Message):
         [InlineKeyboardButton(text="📊 Статистика", callback_data="adm_stats")],
         [InlineKeyboardButton(text="💸 Выдать 1000 себе", callback_data="adm_1000")],
         [InlineKeyboardButton(text="✏️ Выдать игроку", callback_data="adm_give_user")],
+        [InlineKeyboardButton(text="🎫 Создать промокод", callback_data="adm_create_promo")],
     ])
     await message.answer("👑 **АДМИН-ПАНЕЛЬ**", reply_markup=kb, parse_mode="Markdown")
 
@@ -351,6 +356,9 @@ async def admin_callbacks(callback: types.CallbackQuery):
     elif data == "adm_give_user":
         admin_states[OWNER_ID] = "give_user"
         await callback.message.answer("✏️ Введи ID и сумму:")
+    elif data == "adm_create_promo":
+        admin_states[OWNER_ID] = "create_promo"
+        await callback.message.answer("🎫 Введи сумму для промокода:")
     await callback.answer()
 
 @dp.message(lambda m: m.from_user.id == OWNER_ID and admin_states.get(OWNER_ID) == "give_user")
@@ -361,6 +369,16 @@ async def admin_give_user(message: types.Message):
         await message.answer(f"✅ Выдано `{amount} USDT` игроку `{target}`")
         del admin_states[OWNER_ID]
     except: await message.answer("❌ Неверный формат")
+
+@dp.message(lambda m: m.from_user.id == OWNER_ID and admin_states.get(OWNER_ID) == "create_promo")
+async def admin_create_promo(message: types.Message):
+    try:
+        amt = float(message.text)
+        code = "".join(random.choices("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", k=6))
+        promocodes[code] = amt
+        await message.answer(f"✅ Промокод: `{code}` на {amt} USDT", parse_mode="Markdown")
+        del admin_states[OWNER_ID]
+    except: await message.answer("❌ Неверная сумма")
 
 @dp.callback_query(F.data.startswith("dep_"))
 async def process_deposit(callback: types.CallbackQuery):
@@ -376,9 +394,12 @@ async def process_deposit(callback: types.CallbackQuery):
 @app.route("/")
 def index(): return "Bot is running"
 
+# ========== ЗАПУСК БОТА И СЕРВЕРА ==========
 async def main():
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
+    # Запускаем Flask в отдельном потоке, чтобы Render видел порт
     threading.Thread(target=lambda: app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080))), daemon=True).start()
+    # Запускаем бота
     asyncio.run(main())
