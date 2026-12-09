@@ -6,8 +6,6 @@ import json
 import time
 import requests
 import os
-import threading
-from flask import Flask, request
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
@@ -34,7 +32,6 @@ IMG_LOSE = "https://avatars.mds.yandex.net/i?id=4c24a1daf4ca404b35fae8efddb7321d
 # ========== ИНИЦИАЛИЗАЦИЯ ==========
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
-app = Flask(__name__)
 
 balances = {}
 user_stats = {}
@@ -45,8 +42,40 @@ banned_users = set()
 user_history = {}
 registered_users = set()
 
+RAKE_FILE = "rake_data.json"
+if os.path.exists(RAKE_FILE):
+    with open(RAKE_FILE, "r") as f:
+        rakebacks = json.load(f)
+else:
+    rakebacks = {}
+
 cp_config = CryptoPayConfig(token=CRYPTOBOT_TOKEN, network="mainnet")
 cp = CryptoPay(cp_config)
+
+# ========== ОТПРАВКА В КАНАЛ ==========
+async def send_to_channel(user_name, game_name, bet, win_amount=0):
+    try:
+        try:
+            r = requests.get("https://api.exchangerate-api.com/v4/latest/USD", timeout=3).json()
+            rub_rate = r["rates"]["RUB"]
+        except: rub_rate = 95.0
+        rub_bet = bet * rub_rate
+        rub_win = win_amount * rub_rate
+
+        bet_caption = f"🎰 <b>Ваша ставка принята</b>\n\n🔑 <b>Игрок:</b> {user_name}\n🚀 <b>Режим:</b> {game_name}\n💸 <b>Ставка:</b> {bet:.2f}$ [{rub_bet:.2f}₽]"
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Как сделать ставку?", url="https://telegra.ph/Kak-sdelat-stavku-v-LiteBet-Casino-12-07")],[InlineKeyboardButton(text="Канал", url="https://t.me/litebetcasik")]])
+        
+        msg = await bot.send_photo(chat_id=CHANNEL_ID, photo=IMG_WIN, caption=bet_caption, parse_mode="HTML", reply_markup=kb)
+
+        if win_amount > 0:
+            result_caption = f"🎉 <b>Вы выиграли {win_amount:.2f}$ ({rub_win:.2f}₽)!</b>\n\n🚀 Ваш выигрыш зачислен на баланс бота!\n🔥 Удачи в следующих ставках!\n\n🆘 <a href='https://t.me/dspiq'>Тех. поддержка</a> | 🤖 <a href='https://t.me/ltb_casino_bot'>Бот для ставок</a>"
+            try: await bot.send_photo(chat_id=CHANNEL_ID, photo=IMG_WIN, caption=result_caption, reply_to_message_id=msg.message_id, parse_mode="HTML")
+            except: await bot.send_message(chat_id=CHANNEL_ID, text=result_caption, reply_to_message_id=msg.message_id, parse_mode="HTML")
+        else:
+            result_caption = f"💥 <b>Вы проиграли {bet:.2f}$ ({rub_bet:.2f}₽)</b>\n\nВаш кэшбэк зачислен на баланс!\n🔥 Попытайте удачу снова!\n\n🆘 <a href='https://t.me/dspiq'>Тех. поддержка</a> | 🤖 <a href='https://t.me/ltb_casino_bot'>Бот для ставок</a>"
+            try: await bot.send_photo(chat_id=CHANNEL_ID, photo=IMG_LOSE, caption=result_caption, reply_to_message_id=msg.message_id, parse_mode="HTML")
+            except: await bot.send_message(chat_id=CHANNEL_ID, text=result_caption, reply_to_message_id=msg.message_id, parse_mode="HTML")
+    except Exception as e: print(f"Ошибка канала: {e}")
 
 # ========== ХЕЛПЕРЫ ==========
 def get_balance(uid): return balances.get(uid, 0.0)
@@ -89,13 +118,14 @@ def get_main_kb(uid):
 def get_bet_kb():
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎰 Сделать ставку", callback_data="menu_play")]])
 
-# ========== ОБРАБОТЧИКИ ==========
+# ========== СТАРТ ==========
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     uid = message.from_user.id
     if uid in banned_users: return await message.answer("⛔ Ты забанен.")
     if uid not in balances: balances[uid] = 0.0
     
+    # Защита от абуза рефералки
     args = message.text.split()
     if len(args) > 1 and args[1].startswith("ref_") and uid not in registered_users:
         referrer_id = int(args[1].replace("ref_", ""))
@@ -104,6 +134,7 @@ async def cmd_start(message: types.Message):
             add_history(referrer_id, "Реферальный бонус: +0.5$")
             try: await bot.send_message(referrer_id, "🎉 Твой реферал зашел! +0.5 USDT")
             except: pass
+    
     registered_users.add(uid)
 
     if not await check_subscription(uid):
@@ -122,6 +153,7 @@ async def check_sub_callback(callback: types.CallbackQuery):
         await callback.message.answer("✅ Доступ разрешен! Нажми /start", reply_markup=get_main_kb(callback.from_user.id))
     else: await callback.answer("❌ Ты еще не подписался!", show_alert=True)
 
+# ========== МЕНЮ ==========
 @dp.callback_query(F.data.startswith("menu_"))
 async def process_menu(callback: types.CallbackQuery):
     action = callback.data
@@ -135,10 +167,11 @@ async def process_menu(callback: types.CallbackQuery):
     
     elif action == "menu_balance":
         uid = callback.from_user.id
-        rake = 0.0
-        text = f"💰 **Основной баланс:** `{get_balance(uid):.2f} $`\n\n🔄 **Рейкбек:** `{rake:.2f} $`"
+        rake = rakebacks.get(str(uid), 0.0)
+        text = f"💰 **Основной баланс:** `{get_balance(uid):.2f} $`\n\n🔄 **Потенциальный рейкбек:** `{rake:.2f} $`"
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="📥 Пополнить", callback_data="dep_0.2_USDT"), InlineKeyboardButton(text="📤 Вывести", callback_data="withdraw")],
+            [InlineKeyboardButton(text="🔄 Забрать рейкбек", callback_data="claim_rake")],
             [InlineKeyboardButton(text="◀️ Назад", callback_data="menu_back")]
         ])
         await callback.message.edit_text(text, reply_markup=kb, parse_mode="Markdown")
@@ -161,8 +194,15 @@ async def process_menu(callback: types.CallbackQuery):
     elif action == "menu_history":
         uid = callback.from_user.id
         hist = user_history.get(uid, [])
-        text = "📜 **История операций:**\n\n" + "\n".join(hist) if hist else "История пуста."
+        text = "📜 **История операций (последние 10):**\n\n" + "\n".join(hist) if hist else "История пуста."
         await callback.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="◀️ Назад", callback_data="menu_back")]]), parse_mode="Markdown")
+
+    elif action == "menu_rake":
+        uid = callback.from_user.id
+        rake = rakebacks.get(str(uid), 0.0)
+        text = f"🔄 **Рейкбек 5%**\n\nТвой накопленный рейкбек: `{rake:.2f} $`"
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💸 Забрать рейкбек", callback_data="claim_rake")],[InlineKeyboardButton(text="◀️ Назад", callback_data="menu_back")]])
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode="Markdown")
 
     elif action == "menu_back":
         await callback.message.delete()
@@ -170,6 +210,7 @@ async def process_menu(callback: types.CallbackQuery):
     else:
         await callback.answer("В разработке...", show_alert=True)
 
+# ========== ВЫВОД СРЕДСТВ ==========
 @dp.callback_query(F.data == "withdraw")
 async def process_withdraw(callback: types.CallbackQuery):
     uid = callback.from_user.id
@@ -202,7 +243,7 @@ async def process_withdraw_wallet(message: types.Message):
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Выплатить", callback_data=f"pay_{uid}_{amount}")], [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"decline_{uid}_{amount}")]])
     try:
         await bot.send_message(OWNER_ID, text_admin, reply_markup=kb, parse_mode="Markdown")
-        await message.answer("✅ Заявка создана.")
+        await message.answer("✅ Заявка создана. Ожидайте.")
         add_history(uid, f"Заявка на вывод: -{amount}$")
     except: await message.answer("❌ Ошибка.")
 
@@ -211,13 +252,14 @@ async def pay_user(callback: types.CallbackQuery):
     if callback.from_user.id != OWNER_ID: return
     parts = callback.data.split("_")
     uid, amount = int(parts[1]), float(parts[2])
+    
     try:
         cp.transfer(user_id=uid, asset="USDT", amount=amount, comment="Вывод из LiteBet Casino")
-        await callback.message.edit_text(f"✅ Выплата {amount}$ подтверждена.")
-        try: await bot.send_message(uid, f"✅ Заявка на вывод {amount}$ одобрена!")
+        await callback.message.edit_text(f"✅ Выплата {amount}$ подтверждена. Ожидайте сообщение от CryptoBot.")
+        try: await bot.send_message(uid, f"✅ Заявка на вывод {amount}$ одобрена! Ожидай перевод в CryptoBot.")
         except: pass
     except Exception as e:
-        await callback.message.edit_text(f"❌ Ошибка: {e}")
+        await callback.message.edit_text(f"❌ Ошибка перевода: {e}. Проверьте баланс CryptoBot.")
 
 @dp.callback_query(F.data.startswith("decline_"))
 async def decline_user(callback: types.CallbackQuery):
@@ -226,7 +268,10 @@ async def decline_user(callback: types.CallbackQuery):
     uid, amount = int(parts[1]), float(parts[2])
     add_balance(uid, amount)
     await callback.message.edit_text(f"❌ Отклонено. {amount}$ возвращено.")
+    try: await bot.send_message(uid, f"❌ Заявка на вывод {amount}$ отклонена. Средства возвращены.")
+    except: pass
 
+# ========== ИГРЫ ==========
 @dp.callback_query(F.data == "game_dice")
 async def game_dice(callback: types.CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Меньше (1-3)", callback_data="dice_less")], [InlineKeyboardButton(text="Больше (4-6)", callback_data="dice_more")]])
@@ -301,6 +346,8 @@ async def process_bet(callback: types.CallbackQuery):
         res = dice_msg.dice.value
         win = (game_data["choice"] == "Гол" and res >= 3) or (game_data["choice"] == "Мимо" and res <= 2)
 
+    await send_to_channel(callback.from_user.first_name, game_data["name"], amount, amount * 1.8 if win else 0)
+
     if win:
         payout = amount * 1.8
         add_balance(uid, payout)
@@ -310,8 +357,11 @@ async def process_bet(callback: types.CallbackQuery):
     else:
         cashback = amount * CASHBACK_PERCENT
         add_balance(uid, cashback)
+        rake_amount = amount * RAKEBACK_PERCENT
+        rakebacks[str(uid)] = rakebacks.get(str(uid), 0.0) + rake_amount
+        save_rakebacks()
         add_history(uid, f"Проигрыш ({game_data['name']}): -{amount:.2f}$")
-        try: await callback.message.answer_photo(photo=IMG_LOSE, caption=f"😢 **Проигрыш.** Кэшбэк: {cashback:.2f} USDT", parse_mode="Markdown", reply_markup=get_bet_kb())
+        try: await callback.message.answer_photo(photo=IMG_LOSE, caption=f"😢 **Проигрыш.** Кэшбэк: {cashback:.2f} USDT\n🔄 Рейкбек: {rake_amount:.2f} USDT", parse_mode="Markdown", reply_markup=get_bet_kb())
         except: await callback.message.answer(f"😢 **Проигрыш.** Кэшбэк: {cashback:.2f} USDT", reply_markup=get_bet_kb())
     
     del user_states[uid]
@@ -332,6 +382,7 @@ async def slots_play(callback: types.CallbackQuery):
         await callback.message.answer(f"😢 **Проигрыш.**", reply_markup=get_bet_kb())
     await callback.answer()
 
+# ========== АДМИНКА ==========
 @dp.message(F.text == "👑 Админка")
 async def admin_panel(message: types.Message):
     if message.from_user.id != OWNER_ID: return
@@ -380,6 +431,7 @@ async def admin_create_promo(message: types.Message):
         del admin_states[OWNER_ID]
     except: await message.answer("❌ Неверная сумма")
 
+# ========== ПОПОЛНЕНИЕ ==========
 @dp.callback_query(F.data.startswith("dep_"))
 async def process_deposit(callback: types.CallbackQuery):
     parts = callback.data.split("_")
@@ -390,16 +442,9 @@ async def process_deposit(callback: types.CallbackQuery):
         add_history(callback.from_user.id, f"Создан счет на {amount}$")
     except Exception as e: await callback.message.edit_text(f"❌ Ошибка: {e}")
 
-# ========== ФЕЙКОВЫЙ СЕРВЕР ДЛЯ RENDER ==========
-@app.route("/")
-def index(): return "Bot is running"
-
-# ========== ЗАПУСК БОТА И СЕРВЕРА ==========
+# ========== ЗАПУСК ==========
 async def main():
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
-    # Запускаем Flask в отдельном потоке, чтобы Render видел порт
-    threading.Thread(target=lambda: app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080))), daemon=True).start()
-    # Запускаем бота
     asyncio.run(main())
